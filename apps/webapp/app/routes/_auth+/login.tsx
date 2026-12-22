@@ -21,7 +21,6 @@ import { Button } from "~/components/shared/button";
 import { config } from "~/config/shelf.config";
 import { useSearchParams } from "~/hooks/search-params";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
-import { ContinueWithEmailForm } from "~/modules/auth/components/continue-with-email-form";
 import {
   INVALID_CREDENTIALS_MESSAGE,
   signInWithEmail,
@@ -32,6 +31,8 @@ import {
   getSelectedOrganization,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
+import { createUser, findUserById } from "~/modules/user/service.server";
+import { generateUniqueUsername } from "~/modules/user/utils.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { expireListPreferenceCookies, setCookie } from "~/utils/cookies.server";
@@ -50,6 +51,7 @@ import {
   parseData,
   safeRedirect,
 } from "~/utils/http.server";
+import { detectFormatPrefsForPersistence } from "~/utils/client-hints";
 import { validEmail } from "~/utils/misc";
 
 export function loader({ context }: LoaderFunctionArgs) {
@@ -153,6 +155,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
           return redirect(`/otp?email=${encodeURIComponent(email)}&mode=login`);
         }
         const { userId } = authSession;
+        const existingUser = await findUserById(userId);
+        if (!existingUser) {
+          const username = await generateUniqueUsername(authSession.email);
+          await createUser({ ...authSession, username, formatPrefs: detectFormatPrefsForPersistence(request), signupIntent: null });
+        }
 
         /**
          * The only reason we need to do this is because of the initial login
@@ -196,7 +203,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export default function IndexLoginForm() {
-  const { disableSignup, disableSSO } = useLoaderData<typeof loader>();
+  const { disableSignup } = useLoaderData<typeof loader>();
   const zo = useZorm("NewQuestionWizardScreen", LoginFormSchema);
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get("redirectTo") ?? undefined;
@@ -292,47 +299,8 @@ export default function IndexLoginForm() {
         >
           Log In
         </Button>
-        <div className="flex flex-col items-center justify-center">
-          <div className="text-center text-sm text-gray-500">
-            Don't remember your password?{" "}
-            <Button
-              variant="link"
-              to={{
-                pathname: "/forgot-password",
-                search: searchParams.toString(),
-              }}
-            >
-              Reset password
-            </Button>
-          </div>
-        </div>
       </Form>
-      {!disableSSO && (
-        <div className="mt-6 text-center">
-          <Button variant="link" to="/sso-login">
-            Login with SSO
-          </Button>
-        </div>
-      )}
-
-      <div className="mt-6">
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-300" />
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="bg-white px-2 text-gray-500">
-              Or use a{" "}
-              <strong title="One Time Password (OTP) is the most secure way to login. We will send you a code to your email.">
-                One Time Password
-              </strong>
-            </span>
-          </div>
-        </div>
-        <div className="mt-6">
-          <ContinueWithEmailForm mode="login" />
-        </div>
-        {disableSignup ? null : (
+      {disableSignup ? null : (
           <div className="mt-6 text-center text-sm text-gray-500">
             Don't have an account?{" "}
             <Button
@@ -347,7 +315,6 @@ export default function IndexLoginForm() {
             </Button>
           </div>
         )}
-      </div>
     </div>
   );
 }
