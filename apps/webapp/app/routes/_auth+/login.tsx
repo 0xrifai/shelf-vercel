@@ -21,7 +21,6 @@ import { Button } from "~/components/shared/button";
 import { config } from "~/config/shelf.config";
 import { useSearchParams } from "~/hooks/search-params";
 import { useAutoFocus } from "~/hooks/use-auto-focus";
-import { ContinueWithEmailForm } from "~/modules/auth/components/continue-with-email-form";
 import {
   INVALID_CREDENTIALS_MESSAGE,
   signInWithEmail,
@@ -32,7 +31,10 @@ import {
   getSelectedOrganization,
   setSelectedOrganizationIdCookie,
 } from "~/modules/organization/context.server";
+import { createUser, findUserById } from "~/modules/user/service.server";
+import { generateUniqueUsername } from "~/modules/user/utils.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { detectFormatPrefsForPersistence } from "~/utils/client-hints";
 import { getClientIpFromHeaders } from "~/utils/client-ip.server";
 import { expireListPreferenceCookies, setCookie } from "~/utils/cookies.server";
 import {
@@ -154,6 +156,24 @@ export async function action({ context, request }: ActionFunctionArgs) {
         }
         const { userId } = authSession;
 
+        // A Supabase confirmation-link signup confirms the Auth user without
+        // passing through /otp, which is where Shelf normally creates its
+        // user + personal organization. Provision on first password login so
+        // admin-created accounts (login-only model) can onboard.
+        if (!(await findUserById(userId))) {
+          try {
+            await createUser({
+              ...authSession,
+              username: await generateUniqueUsername(authSession.email),
+              formatPrefs: detectFormatPrefsForPersistence(request),
+            });
+          } catch (createError) {
+            if (!(await findUserById(userId))) {
+              throw createError;
+            }
+          }
+        }
+
         /**
          * The only reason we need to do this is because of the initial login
          * Theoretically, the user should always have a selected organization cookie as soon as they login for the first time
@@ -196,7 +216,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export default function IndexLoginForm() {
-  const { disableSignup, disableSSO } = useLoaderData<typeof loader>();
+  const { disableSignup } = useLoaderData<typeof loader>();
   const zo = useZorm("NewQuestionWizardScreen", LoginFormSchema);
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get("redirectTo") ?? undefined;
@@ -210,9 +230,6 @@ export default function IndexLoginForm() {
    */
   const loggedOut = searchParams.get("logged_out");
   const data = useActionData<typeof action>();
-  const ssoDomainHint = Boolean(
-    data && "ssoDomainHint" in data && data.ssoDomainHint
-  );
 
   const navigation = useNavigation();
   const disabled = isFormProcessing(navigation.state);
@@ -275,15 +292,6 @@ export default function IndexLoginForm() {
           error={zo.errors.password()?.message || data?.error.message}
         />
         <input type="hidden" name={zo.fields.redirectTo()} value={redirectTo} />
-        {ssoDomainHint ? (
-          <p role="status" className="text-sm text-gray-600">
-            If your organization uses single sign-on, use{" "}
-            <Button variant="link" to="/sso-login">
-              Login with SSO
-            </Button>
-            .
-          </p>
-        ) : null}
         <Button
           className="text-center"
           type="submit"
@@ -292,46 +300,8 @@ export default function IndexLoginForm() {
         >
           Log In
         </Button>
-        <div className="flex flex-col items-center justify-center">
-          <div className="text-center text-sm text-gray-500">
-            Don't remember your password?{" "}
-            <Button
-              variant="link"
-              to={{
-                pathname: "/forgot-password",
-                search: searchParams.toString(),
-              }}
-            >
-              Reset password
-            </Button>
-          </div>
-        </div>
       </Form>
-      {!disableSSO && (
-        <div className="mt-6 text-center">
-          <Button variant="link" to="/sso-login">
-            Login with SSO
-          </Button>
-        </div>
-      )}
-
       <div className="mt-6">
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-300" />
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="bg-white px-2 text-gray-500">
-              Or use a{" "}
-              <strong title="One Time Password (OTP) is the most secure way to login. We will send you a code to your email.">
-                One Time Password
-              </strong>
-            </span>
-          </div>
-        </div>
-        <div className="mt-6">
-          <ContinueWithEmailForm mode="login" />
-        </div>
         {disableSignup ? null : (
           <div className="mt-6 text-center text-sm text-gray-500">
             Don't have an account?{" "}
